@@ -149,7 +149,8 @@ public class Settings
     public List<Category> Categories = new List<Category>();
     public List<NameFormat> Formats = new List<NameFormat>();
     public List<NameList> Lists = new List<NameList>();
-    public List<string> Layout = new List<string>();     // 介面上拖拉過的大小，例如 "map=0.32"
+    public List<string> Layout = new List<string>();
+    public List<string> PreviewOff = new List<string>();   // 手動改名頁：不要預覽的副檔名（小寫，例如 ".dwg"）     // 介面上拖拉過的大小，例如 "map=0.32"
     public string ThemeMode = "system";        // system / light / dark
     public string Accent = "暖陽橘";            // 預設配色名稱，或 "custom"
     public string CustomAccent = "";            // #RRGGBB
@@ -1079,6 +1080,81 @@ public static class Core
             fields.Add(sb.ToString());
             if (fields.Count >= 2 && fields[0] != "原檔案") list.Add(new[] { fields[0], fields[1] });
         }
+        return list;
+    }
+
+    // ---------- 恢復（載入恢復檔，勾選要改回去的檔案） ----------
+    public class RestoreItem
+    {
+        public string OldPath, NewPath, State = "";
+        public bool CanRestore, Done;
+        public string OldName { get { return System.IO.Path.GetFileName(OldPath); } }
+        public string NewName { get { return System.IO.Path.GetFileName(NewPath); } }
+        public string Dir { get { return System.IO.Path.GetDirectoryName(NewPath); } }
+    }
+    public const string RestoreOk = "可以改回去";
+
+    // 依照檔案現在的狀況判斷每一筆能不能改回去（不用改紀錄檔：已改回去的會顯示「已經是原本的名稱」）
+    public static void CheckRestore(RestoreItem it)
+    {
+        bool caseOnly = string.Equals(it.OldPath, it.NewPath, StringComparison.OrdinalIgnoreCase) && it.OldPath != it.NewPath;
+        bool newEx = File.Exists(it.NewPath), oldEx = File.Exists(it.OldPath);
+        it.CanRestore = false;
+        if (caseOnly)
+        {
+            string actual = null;
+            try { var f = new FileInfo(it.NewPath); if (f.Exists) { var hits = f.Directory.GetFiles(f.Name); if (hits.Length > 0) actual = hits[0].Name; } } catch { }
+            if (actual == null) it.State = "找不到檔案（可能被移動或刪除）";
+            else if (actual == it.OldName) it.State = "已經是原本的名稱";
+            else { it.State = RestoreOk; it.CanRestore = true; }
+            return;
+        }
+        if (newEx && !oldEx) { it.State = RestoreOk; it.CanRestore = true; }
+        else if (!newEx && oldEx) it.State = "已經是原本的名稱";
+        else if (newEx && oldEx) it.State = "原本的名稱已被其他檔案佔用";
+        else it.State = "找不到檔案（可能被移動或刪除）";
+    }
+
+    public static List<RestoreItem> ReadRestore(string logPath)
+    {
+        var list = new List<RestoreItem>();
+        foreach (var it in ReadLog(logPath))
+        {
+            var r = new RestoreItem { OldPath = it[0], NewPath = it[1] };
+            CheckRestore(r);
+            list.Add(r);
+        }
+        return list;
+    }
+
+    // 只改回勾選的這些（從後面往前，和改名時相反的順序）
+    public static int[] RestoreItems(List<RestoreItem> chosen)
+    {
+        int ok = 0, skip = 0;
+        for (int i = chosen.Count - 1; i >= 0; i--)
+        {
+            var it = chosen[i];
+            CheckRestore(it);
+            if (!it.CanRestore) { skip++; continue; }
+            try
+            {
+                bool caseOnly = string.Equals(it.OldPath, it.NewPath, StringComparison.OrdinalIgnoreCase);
+                if (caseOnly) { var tmp = it.NewPath + ".renametmp"; File.Move(it.NewPath, tmp); File.Move(tmp, it.OldPath); }
+                else File.Move(it.NewPath, it.OldPath);
+                it.Done = true; ok++;
+            }
+            catch (Exception ex) { it.State = "改回去失敗：" + ex.Message; skip++; continue; }
+            CheckRestore(it);
+        }
+        return new[] { ok, skip };
+    }
+
+    // 紀錄資料夾裡的恢復檔，新的在前面
+    public static List<string> ListLogs(string logDir)
+    {
+        var list = new List<string>();
+        try { if (Directory.Exists(logDir)) list.AddRange(Directory.GetFiles(logDir, "*.csv")); } catch { }
+        list.Sort((a, b) => File.GetLastWriteTime(b).CompareTo(File.GetLastWriteTime(a)));
         return list;
     }
 

@@ -9,7 +9,7 @@ using System.Text;
 using System.Windows.Forms;
 using System.Xml.Serialization;
 
-public class MainForm : Form
+public partial class MainForm : Form
 {
     static readonly string AppDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BatchRename");
     static readonly string SettingsPath = Path.Combine(AppDir, "settings.xml");
@@ -84,8 +84,11 @@ public class MainForm : Form
         ResizeEnd += (s, e) => Invalidate(true);
         FormClosing += (s, e) => { try { SaveSettings(cfg); } catch { } };
         KeyDown += (s, e) => {
-            if (e.Control && e.KeyCode == Keys.Z && !(ActiveControl is TextBoxBase) && !(ActiveControl is InputBox) && btnUndo.Enabled)
-            { e.Handled = true; Safe(UndoRename); }
+            if (e.Control && e.KeyCode == Keys.Z && !(ActiveControl is TextBoxBase) && !(ActiveControl is InputBox) && !(ActiveControl is DataGridViewTextBoxEditingControl))
+            {
+                if (currentPage == PgManual) { if (mbtnUndo.Enabled) { e.Handled = true; Safe(ManualUndo); } }
+                else if (btnUndo.Enabled) { e.Handled = true; Safe(UndoRename); }
+            }
         };
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += (s, e) => {
             if (cfg.ThemeMode == "system" && Theme.SystemIsDark() != Theme.Dark) BeginInvoke(new Action(ApplyTheme));
@@ -244,7 +247,8 @@ public class MainForm : Form
         var files = e.Data.GetData(DataFormats.FileDrop) as string[];
         if (files == null || files.Length == 0) return;
         Safe(() => {
-            if (currentPage != 0) ShowPage(0);
+            if (currentPage == PgManual) { AddManualFiles(files); return; }   // 在手動改名頁就加到手動改名清單
+            if (currentPage != PgRename) ShowPage(PgRename);
             AddFiles(files); RefreshAll();
         });
     }
@@ -253,6 +257,7 @@ public class MainForm : Form
     {
         if (on == dropOn || gridCard == null) return;
         dropOn = on;
+        if (currentPage == PgManual) { ManualDropHighlight(on); return; }
         gridCard.AccentStrip = on;
         lblEmpty.Text = on ? "放開滑鼠，就會把檔案加入清單" : "把檔案或資料夾拖曳到這裡（拖到視窗任何地方都可以），或按上方「＋ 加入檔案」";
         lblEmpty.Visible = on || rows.Count == 0;
@@ -276,7 +281,7 @@ public class MainForm : Form
         brand.Controls.Add(L("批量改名工具", LabelRole.Title));
         brand.Controls.Add(new Chip("v" + Updater.CurrentText, ChipKind.Accent));
         tabs = new PillTabs { Margin = new Padding(G.P(24), 0, 0, 0), Font = UI.BaseFont };
-        tabs.Items.AddRange(new[] { "改名", "範例學習", "名稱對照", "名單", "檔名格式" });
+        tabs.Items.AddRange(new[] { "改名", "手動改名", "範例學習", "名稱對照", "名單", "檔名格式" });
         tabs.Size = tabs.GetPreferredSize(Size.Empty);
         btnSettings = B("⚙ 設定", BtnKind.Ghost);
         Tip(btnSettings, "外觀（亮色／暗色、主題色）和更新");
@@ -294,7 +299,7 @@ public class MainForm : Form
 
         var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(G.P(10), G.P(8), G.P(10), 0), Margin = new Padding(0) };
         host.Resize += (s, e) => host.Invalidate(true);
-        pages.Add(BuildRenamePage()); pages.Add(BuildLearnPage()); pages.Add(BuildMapPage());
+        pages.Add(BuildRenamePage()); pages.Add(BuildManualPage()); pages.Add(BuildLearnPage()); pages.Add(BuildMapPage());
         pages.Add(BuildListsPage()); pages.Add(BuildFormatPage()); pages.Add(BuildSettingsPage());
         foreach (var p in pages) { p.Dock = DockStyle.Fill; p.Visible = p == pages[0]; host.Controls.Add(p); }
         pageHost = host; currentPage = 0;
@@ -318,8 +323,8 @@ public class MainForm : Form
         try { SendMessage(c.Handle, 0x000B, (IntPtr)(on ? 1 : 0), IntPtr.Zero); } catch { }   // WM_SETREDRAW：換頁時先停止重畫，換好再一次畫出來
     }
     int currentPage; bool syncingTabs;
-    const int SettingsPage = 5;
-    static readonly string[] PageNames = { "改名", "範例學習", "名稱對照", "名單", "檔名格式", "設定" };
+    const int PgRename = 0, PgManual = 1, PgLearn = 2, PgMap = 3, PgList = 4, PgFormat = 5, SettingsPage = 6;
+    static readonly string[] PageNames = { "改名", "手動改名", "範例學習", "名稱對照", "名單", "檔名格式", "設定" };
     void ShowPage(int i)
     {
         if (i < 0 || i >= pages.Count || i == currentPage) return;
@@ -346,10 +351,11 @@ public class MainForm : Form
                 int g;
                 if (!pageGen.TryGetValue(page, out g) || g != Theme.Gen) { UI.Apply(page); pageGen[page] = Theme.Gen; Perf.Mark("上色"); }
                 RestoreSplits();
-                if (i == 4) ShowFormat();
-                if (i == 3) ShowList();
-                if (i == 2) ShowCategory();
-                if (i == 0 && rowsStale) RefreshAll();
+                if (i == PgFormat) ShowFormat();
+                if (i == PgList) ShowList();
+                if (i == PgMap) ShowCategory();
+                if (i == PgRename && rowsStale) RefreshAll();
+                if (i == PgManual) SchedulePreview();
                 Perf.Mark("內容");
             }
             finally { Redraw(pageHost, true); pageHost.Invalidate(true); }
@@ -454,7 +460,7 @@ public class MainForm : Form
         var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(G.P(6), G.P(2), G.P(6), 0) };
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var bl = Flow();
-        var bOld = B("還原以前的改名…", BtnKind.Ghost); var bLog = B("改名紀錄資料夾", BtnKind.Ghost);
+        var bOld = B("恢復以前的改名…", BtnKind.Ghost); var bLog = B("改名紀錄資料夾", BtnKind.Ghost);
         bl.Controls.AddRange(new Control[] { bOld, bLog });
         btnRun = B("執行改名  →", BtnKind.Primary);
         btnRun.Font = new Font(UI.BaseFont.FontFamily, 11f, FontStyle.Bold);
@@ -1449,6 +1455,8 @@ public class MainForm : Form
                 foreach (var p in pages) pageGen[p] = Theme.Gen;
                 Perf.Mark("上色");
                 RecolorLearnGrid(); ShowCategory(); UpdateTest();
+                if (viewer != null && !viewer.IsDisposed) viewer.Recolor();
+                mshown = null; SchedulePreview();
                 Perf.Mark("表格");
                 Theme.StyleTitleBar(this);
             }
@@ -1543,7 +1551,7 @@ public class MainForm : Form
     void RefreshAll()
     {
         if (loading) return;
-        if (currentPage == 0 || rows.Count == 0)
+        if (currentPage == PgRename || rows.Count == 0)
         {
             Core.UpdateRows(rows, cfg);
             FillGrid();
@@ -1551,9 +1559,9 @@ public class MainForm : Form
         }
         else rowsStale = true;   // 不在改名頁時先不重算檔案清單，切回改名頁才算，其他頁面就不會卡
         UpdateTest();
-        if (currentPage == 4 && fmtList.FindForm() != null) { fmtList.Invalidate(); UpdateFormatPreview(); }
-        if (currentPage == 2) catList.Invalidate();
-        if (currentPage == 3) { listList.Invalidate(); ShowList(); }
+        if (currentPage == PgFormat && fmtList.FindForm() != null) { fmtList.Invalidate(); UpdateFormatPreview(); }
+        if (currentPage == PgMap) catList.Invalidate();
+        if (currentPage == PgList) { listList.Invalidate(); ShowList(); }
     }
 
     void FillGrid()
@@ -1620,7 +1628,8 @@ public class MainForm : Form
         Core.UpdateRows(rows, cfg);
         int n = rows.FindAll(r => r.Ok && !r.Excluded).Count;
         if (n == 0) { FillGrid(); return; }
-        if (!UI.Confirm(this, "確認改名", "確定要將 " + n + " 個檔案改名嗎？\r\n改完之後可以按「↶ 上一步」復原。", "改名", "取消")) return;
+        if (!UI.Confirm(this, "確認改名", "確定要將 " + n + " 個檔案改名嗎？\r\n改完之後可以按「↶ 上一步」勾選要改回去的檔案。", "改名", "取消")) return;
+        ReleasePreviews();
         Core.RenameResult res;
         Cursor = Cursors.WaitCursor;
         try { res = Core.RenameAll(rows, LogDir); } finally { Cursor = Cursors.Default; }
@@ -1629,7 +1638,7 @@ public class MainForm : Form
         RefreshAll();
         string msg = "完成！成功改名 " + res.Ok + " 個檔案。";
         if (res.Fail > 0) msg += "\r\n有 " + res.Fail + " 個失敗（仍留在清單中，請看狀態欄）。";
-        msg += "\r\n\r\n按錯了的話，按「↶ 上一步」就能全部改回來。";
+        msg += "\r\n\r\n按錯了的話，按「↶ 上一步」就能勾選要改回去的檔案。";
         UI.Info(this, "改名完成", msg);
     }
 
@@ -1640,45 +1649,41 @@ public class MainForm : Form
         {
             int n = Core.ReadLog(undoLogs[undoLogs.Count - 1]).Count;
             btnUndo.Text = "↶ 上一步（" + n + " 個）";
-            Tip(btnUndo, "把剛才改名的 " + n + " 個檔案改回原本的名稱（Ctrl+Z）" + (undoLogs.Count > 1 ? "\r\n還可以再往前復原 " + (undoLogs.Count - 1) + " 次" : ""));
+            Tip(btnUndo, "打開剛才改名的 " + n + " 個檔案，勾選要改回原本名稱的（Ctrl+Z）" + (undoLogs.Count > 1 ? "\r\n之前還有 " + (undoLogs.Count - 1) + " 次改名，可以在視窗上方切換恢復檔" : ""));
         }
         else btnUndo.Text = "↶ 上一步";
         btnUndo.Size = btnUndo.GetPreferredSize(Size.Empty);
     }
 
-    // 上一步：復原最近一次「執行改名」，檔案回到清單裡
+    // 上一步：打開最近一次「執行改名」的恢復檔，勾選要改回去的檔案；改回去的會回到清單裡
     void UndoRename()
     {
         if (undoLogs.Count == 0) return;
-        string log = undoLogs[undoLogs.Count - 1];
-        var items = Core.ReadLog(log);
-        if (!UI.Confirm(this, "上一步", "要把剛才改名的 " + items.Count + " 個檔案改回原本的名稱嗎？", "改回去", "取消")) return;
-        var res = Core.Undo(log);
-        undoLogs.RemoveAt(undoLogs.Count - 1);
-        var back = new List<string>();
-        foreach (var it in items) if (File.Exists(it[0])) back.Add(it[0]);
-        AddFiles(back);
-        UpdateUndoButton();
-        RefreshAll();
-        string msg = "已改回 " + res[0] + " 個檔案，它們也回到清單裡了。";
-        if (res[1] > 0) msg += "\r\n有 " + res[1] + " 個沒辦法改回（檔案已經被移動、改名，或原本的名字被佔用）。";
-        UI.Info(this, "上一步", msg);
+        var back = ShowRestoreDialog("上一步：勾選要改回去的檔案", undoLogs[undoLogs.Count - 1]);
+        AfterRestore(back, true);
     }
 
     void RunUndoFromFile()
     {
-        using (var d = new OpenFileDialog { Title = "選擇要還原的改名紀錄", Filter = "改名紀錄 (*.csv)|*.csv" })
+        var back = ShowRestoreDialog("恢復：載入恢復檔，勾選要改回去的檔案", null);
+        AfterRestore(back, false);
+    }
+
+    // 改回去之後：更新兩個改名頁的清單、上一步按鈕
+    void AfterRestore(List<Core.RestoreItem> back, bool addToRenameList)
+    {
+        undoLogs.RemoveAll(l => !HasRestorable(l));
+        manualUndoLogs.RemoveAll(l => !HasRestorable(l));
+        UpdateUndoButton(); UpdateManualUndo();
+        if (back.Count == 0) return;
+        SyncManualAfterRestore(back);
+        if (addToRenameList)
         {
-            if (Directory.Exists(LogDir)) d.InitialDirectory = LogDir;
-            if (d.ShowDialog(this) != DialogResult.OK) return;
-            if (!UI.Confirm(this, "還原以前的改名", "要把這份紀錄裡的檔案全部改回原本的名稱嗎？\r\n" + d.FileName, "改回去", "取消")) return;
-            var res = Core.Undo(d.FileName);
-            undoLogs.Remove(d.FileName); UpdateUndoButton();
-            string msg = "已還原 " + res[0] + " 個檔案。";
-            if (res[1] > 0) msg += "\r\n跳過 " + res[1] + " 個（檔案已不存在、已被改動，或原檔名已被佔用）。";
-            UI.Info(this, "還原", msg);
-            RefreshAll();
+            var files = new List<string>();
+            foreach (var it in back) if (File.Exists(it.OldPath)) files.Add(it.OldPath);
+            AddFiles(files);
         }
+        RefreshAll();
     }
 
     // ================= 範例學習 =================
