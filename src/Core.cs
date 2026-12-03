@@ -999,7 +999,7 @@ public static class Core
         foreach (var r in rows)
         {
             // 不會改名的檔案不算（它們若佔用同一個名稱，下面的「資料夾已有同名檔案」會擋下）
-            if ((r.ParseError.Length > 0 && !r.Manual) || r.NewName == r.OldName) continue;
+            if (r.Excluded || (r.ParseError.Length > 0 && !r.Manual) || r.NewName == r.OldName) continue;   // 略過的不會改名，不算重複
             var k = System.IO.Path.Combine(r.Dir, r.NewName);
             int n; count.TryGetValue(k, out n); count[k] = n + 1;
         }
@@ -1012,12 +1012,33 @@ public static class Core
             if (HasBadChar(newName)) { r.Status = "錯誤：含有不能用的字元 \\ / : * ? \" < > |"; continue; }
             if (newName == r.OldName) { r.Status = StatusSame; continue; }
             string target = System.IO.Path.Combine(r.Dir, newName);
-            if (count[target] > 1) { r.Status = "錯誤：和清單中其他檔案改名後重複"; continue; }
+            int same; count.TryGetValue(target, out same);
+            if (same > 1) { r.Status = "錯誤：和清單中其他檔案改名後重複"; continue; }
             if ((File.Exists(target) || Directory.Exists(target)) && !string.Equals(target, r.Path, StringComparison.OrdinalIgnoreCase))
             { r.Status = "錯誤：資料夾裡已有同名檔案"; continue; }
             r.Ok = true;
             r.Status = r.Manual ? "可改名（手動修改）" : "可改名";
         }
+    }
+
+    // 資料夾裡要列出來的檔案：不含隱藏檔、系統檔（例如 desktop.ini、Thumbs.db）
+    public static string[] FolderFiles(string dir)
+    {
+        var list = new List<string>();
+        foreach (var f in Directory.GetFiles(dir))
+        {
+            try
+            {
+                var a = File.GetAttributes(f);
+                if ((a & (FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
+                string n = System.IO.Path.GetFileName(f);
+                if (n.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase) || n.Equals("Thumbs.db", StringComparison.OrdinalIgnoreCase)) continue;
+            }
+            catch { continue; }
+            list.Add(f);
+        }
+        var arr = list.ToArray(); Array.Sort(arr, StringComparer.CurrentCulture);
+        return arr;
     }
 
     // ---------- 改名與還原 ----------

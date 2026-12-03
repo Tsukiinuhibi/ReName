@@ -20,7 +20,9 @@ public partial class MainForm
     ImageViewer viewer;
     FlowLayoutPanel mtypes;
     FlatBtn mbtnRun, mbtnUndo, mbtnPop, mbtnOpen;
-    Chip mchipTotal, mchipChanged, mchipBad;
+    Chip mchipTotal, mchipChanged, mchipBad, mchipSkip;
+    Font mstrike;
+    static string MStatus(FileRow r) { return r.Excluded ? "略過（不改名）" : r.Status; }
     readonly Timer mprevTimer = new Timer { Interval = 140 };
     bool mfilling;
     string mshown;   // 目前預覽中的檔案
@@ -35,15 +37,20 @@ public partial class MainForm
         mchipTotal = new Chip("共 0 個", ChipKind.Neutral);
         mchipChanged = new Chip("已修改 0 個", ChipKind.Success);
         mchipBad = new Chip("有問題 0 個", ChipKind.Danger) { Visible = false };
+        mchipSkip = new Chip("略過 0 個", ChipKind.Neutral) { Visible = false };
         var bAdd = B("＋ 加入檔案", BtnKind.Primary); var bDir = B("加入資料夾", BtnKind.Outline); bDir.KeepColor = true;
-        topRows.Controls.Add(CardHeader(new Control[] { L("手動改名", LabelRole.Title), mchipTotal, mchipChanged, mchipBad }, new Control[] { bDir, bAdd }), 0, 0);
+        var bImport = B("匯入資料夾", BtnKind.Outline); bImport.KeepColor = true;
+        Tip(bImport, "清單換成只有指定資料夾裡的檔案（原本清單裡的會先移除）");
+        Tip(bDir, "把資料夾裡的檔案加進目前的清單（原本的保留）");
+        topRows.Controls.Add(CardHeader(new Control[] { L("手動改名", LabelRole.Title), mchipTotal, mchipChanged, mchipSkip, mchipBad }, new Control[] { bImport, bDir, bAdd }), 0, 0);
 
         var tools = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0) };
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); tools.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var tl = Flow();
         var bRemove = B("移除選取", BtnKind.Ghost); var bClear = B("清空清單", BtnKind.Ghost);
         var bAuto = B("帶入自動命名（選取的）", BtnKind.Ghost); var bReset = B("改回原檔名（選取的）", BtnKind.Ghost);
-        tl.Controls.AddRange(new Control[] { bRemove, bClear, bAuto, bReset });
+        var bSkip = B("略過／取消略過（選取的）", BtnKind.Ghost);
+        tl.Controls.AddRange(new Control[] { bRemove, bClear, bSkip, bAuto, bReset });
         mbtnUndo = B("↶ 上一步", BtnKind.Outline); mbtnUndo.Enabled = false;
         tools.Controls.Add(tl, 0, 0); tools.Controls.Add(mbtnUndo, 1, 0);
         topRows.Controls.Add(tools, 0, 1);
@@ -69,6 +76,7 @@ public partial class MainForm
         mgridCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(G.P(8), G.P(6), G.P(8), G.P(8)) };
         mgrid = NewGrid(true); mgrid.AllowDrop = true;
         mgrid.EditMode = DataGridViewEditMode.EditOnEnter;   // 移到新檔名那一格就能直接打字
+        mgrid.Columns.Add(CheckCol("Skip", "略過"));
         mgrid.Columns.Add(TextCol("Old", "原檔名", 30));
         mgrid.Columns.Add(TextCol("New", "新檔名（直接打字修改）", 38, false));
         var extCol = TextCol("Ext", "副檔名", 8); extCol.MinimumWidth = G.P(60);
@@ -115,6 +123,24 @@ public partial class MainForm
             var dirs = FolderPicker.Pick(this, "選擇資料夾（可以按 Ctrl 多選；會加入資料夾裡的所有檔案，不含子資料夾）");
             if (dirs != null) Safe(() => AddManualFiles(dirs));
         };
+        bImport.Click += (s, e) => {
+            var dirs = FolderPicker.Pick(this, "匯入資料夾（清單會換成只有這個資料夾裡的檔案，不含子資料夾）", false);
+            if (dirs == null) return;
+            Safe(() => {
+                mgrid.EndEdit();
+                int changed = mrows.Count(r => r.NewStem != r.Stem);
+                if (changed > 0 && !UI.Confirm(this, "匯入資料夾", "清單裡有 " + changed + " 個已經打好新檔名、還沒改名的檔案，匯入後會從清單移除（檔案本身不受影響）。要繼續嗎？", "匯入", "取消")) return;
+                mrows.Clear(); mpaths.Clear(); mshown = null;
+                AddManualFiles(dirs);
+            });
+        };
+        bSkip.Click += (s, e) => Safe(() => {
+            mgrid.EndEdit();
+            var sel = SelectedManualRows(); if (sel.Count == 0) return;
+            bool all = sel.All(r => r.Excluded);
+            foreach (var r in sel) r.Excluded = !all;
+            ManualChanged(false);
+        });
         bRemove.Click += (s, e) => Safe(() => {
             mgrid.EndEdit();
             foreach (var r in SelectedManualRows()) { mrows.Remove(r); mpaths.Remove(r.Path); }
@@ -149,8 +175,20 @@ public partial class MainForm
         mbtnPop.Click += (s, e) => Safe(ToggleViewer);
 
         mgrid.CellFormatting += ManualCellColors;
+        mgrid.CurrentCellDirtyStateChanged += (s, e) => {
+            if (mgrid.IsCurrentCellDirty && mgrid.CurrentCell is DataGridViewCheckBoxCell) mgrid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+        };
         mgrid.CellValueChanged += (s, e) => {
-            if (mfilling || e.RowIndex < 0 || mgrid.Columns[e.ColumnIndex].Name != "New") return;
+            if (mfilling || e.RowIndex < 0) return;
+            if (mgrid.Columns[e.ColumnIndex].Name == "Skip")
+            {
+                var sr = (FileRow)mgrid.Rows[e.RowIndex].Tag;
+                var v = mgrid.Rows[e.RowIndex].Cells["Skip"].Value;
+                sr.Excluded = v is bool && (bool)v;
+                ManualValidate(); mgrid.InvalidateRow(e.RowIndex);
+                return;
+            }
+            if (mgrid.Columns[e.ColumnIndex].Name != "New") return;
             var r = (FileRow)mgrid.Rows[e.RowIndex].Tag;
             r.NewStem = CleanStem((mgrid.Rows[e.RowIndex].Cells["New"].Value as string) ?? "", r.Ext);
             r.Manual = r.NewStem != r.Stem;
@@ -180,7 +218,7 @@ public partial class MainForm
         {
             if (string.IsNullOrEmpty(p)) continue;
             IEnumerable<string> files;
-            if (Directory.Exists(p)) { var arr = Directory.GetFiles(p); Array.Sort(arr, StringComparer.CurrentCulture); files = arr; }
+            if (Directory.Exists(p)) files = Core.FolderFiles(p);
             else if (File.Exists(p)) files = new[] { p };
             else continue;
             foreach (var f in files)
@@ -230,7 +268,8 @@ public partial class MainForm
         foreach (DataGridViewRow gr in mgrid.Rows)
         {
             var r = (FileRow)gr.Tag;
-            if (!Equals(gr.Cells["Status"].Value, r.Status)) gr.Cells["Status"].Value = r.Status;
+            if (!Equals(gr.Cells["Status"].Value, MStatus(r))) gr.Cells["Status"].Value = MStatus(r);
+            if (!Equals(gr.Cells["Skip"].Value, r.Excluded)) gr.Cells["Skip"].Value = r.Excluded;
         }
         mfilling = false;
         mgrid.Invalidate();
@@ -251,7 +290,7 @@ public partial class MainForm
             {
                 var r = mrows[k];
                 var gr = new DataGridViewRow();
-                gr.CreateCells(mgrid, r.OldName, r.NewStem, r.Ext, r.Status);
+                gr.CreateCells(mgrid, r.Excluded, r.OldName, r.NewStem, r.Ext, MStatus(r));
                 gr.Height = mgrid.RowTemplate.Height; gr.Tag = r;
                 list[k] = gr;
             }
@@ -272,6 +311,12 @@ public partial class MainForm
         var r = mgrid.Rows[e.RowIndex].Tag as FileRow; if (r == null) return;
         string col = mgrid.Columns[e.ColumnIndex].Name;
         var st = e.CellStyle;
+        if (r.Excluded)   // 略過的整列變淡
+        {
+            st.ForeColor = Theme.TextDim; st.SelectionForeColor = Theme.TextDim;
+            if (col == "New" || col == "Old") st.Font = mstrike ?? (mstrike = new Font(mgrid.Font, FontStyle.Strikeout));
+            return;
+        }
         bool changed = r.NewStem != r.Stem;
         if (col == "New" && changed) { st.BackColor = Theme.InfoSoft; st.SelectionBackColor = Theme.Mix(Theme.AccentSoft, Theme.Info, 0.25); }
         if (col == "Old" || col == "Ext") st.ForeColor = Theme.TextDim;
@@ -286,11 +331,13 @@ public partial class MainForm
 
     void UpdateManualCount()
     {
-        int ok = mrows.Count(r => r.Ok), bad = mrows.Count(r => !r.Ok && r.Status != Core.StatusSame && r.NewStem != r.Stem);
+        int ok = mrows.Count(r => r.Ok && !r.Excluded), bad = mrows.Count(r => !r.Excluded && !r.Ok && r.Status != Core.StatusSame && r.NewStem != r.Stem);
+        int skip = mrows.Count(r => r.Excluded);
+        mchipSkip.Text = "略過 " + skip + " 個"; mchipSkip.Visible = skip > 0;
         mchipTotal.Text = "共 " + mrows.Count + " 個";
         mchipChanged.Text = "已修改 " + mrows.Count(r => r.NewStem != r.Stem) + " 個";
         mchipBad.Text = "有問題 " + bad + " 個"; mchipBad.Visible = bad > 0;
-        foreach (var c in new[] { mchipTotal, mchipChanged, mchipBad }) c.Size = c.GetPreferredSize(Size.Empty);
+        foreach (var c in new[] { mchipTotal, mchipChanged, mchipSkip, mchipBad }) c.Size = c.GetPreferredSize(Size.Empty);
         mbtnRun.Enabled = ok > 0;
         mbtnRun.Text = ok > 0 ? "執行改名（" + ok + " 個）  →" : "執行改名  →";
         mbtnRun.Size = mbtnRun.GetPreferredSize(Size.Empty);
@@ -451,7 +498,7 @@ public partial class MainForm
     {
         mgrid.EndEdit();
         Core.ValidateRows(mrows);
-        int n = mrows.Count(r => r.Ok);
+        int n = mrows.Count(r => r.Ok && !r.Excluded);
         if (n == 0) { FillManualGrid(); return; }
         if (!UI.Confirm(this, "確認改名", "確定要將 " + n + " 個檔案改名嗎？\r\n改完之後可以按「↶ 上一步」勾選要改回去的檔案。", "改名", "取消")) return;
         ReleasePreviews();

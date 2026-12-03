@@ -427,7 +427,10 @@ public partial class MainForm : Form
         var topRows = Rows(SizeType.AutoSize, SizeType.AutoSize); topRows.AutoSize = true;
         chipTotal = new Chip("共 0 個"); chipReady = new Chip("將改名 0 個", ChipKind.Success); chipBad = new Chip("有問題 0 個", ChipKind.Danger);
         var bAdd = B("＋ 加入檔案", BtnKind.Primary); var bDir = B("加入資料夾", BtnKind.Outline); bDir.KeepColor = true;
-        topRows.Controls.Add(CardHeader(new Control[] { L("檔案清單", LabelRole.Title), chipTotal, chipReady, chipBad }, new Control[] { bDir, bAdd }), 0, 0);
+        var bImport = B("匯入資料夾", BtnKind.Outline); bImport.KeepColor = true;
+        Tip(bImport, "清單換成只有指定資料夾裡的檔案（原本清單裡的會先移除）");
+        Tip(bDir, "把資料夾裡的檔案加進目前的清單（原本的保留）");
+        topRows.Controls.Add(CardHeader(new Control[] { L("檔案清單", LabelRole.Title), chipTotal, chipReady, chipBad }, new Control[] { bImport, bDir, bAdd }), 0, 0);
         var bar = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0) };
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var left = Flow();
@@ -475,6 +478,16 @@ public partial class MainForm : Form
         bDir.Click += (s, e) => {
             var dirs = FolderPicker.Pick(this, "選擇資料夾（可以按 Ctrl 多選；會加入資料夾裡的所有檔案，不含子資料夾）");
             if (dirs != null) Safe(() => { AddFiles(dirs); RefreshAll(); });
+        };
+        bImport.Click += (s, e) => {
+            var dirs = FolderPicker.Pick(this, "匯入資料夾（清單會換成只有這個資料夾裡的檔案，不含子資料夾）", false);
+            if (dirs == null) return;
+            Safe(() => {
+                int changed = rows.Count(r => r.Manual);
+                if (changed > 0 && !UI.Confirm(this, "匯入資料夾", "清單裡有 " + changed + " 個手動修改過、還沒改名的檔案，匯入後會從清單移除（檔案本身不受影響）。要繼續嗎？", "匯入", "取消")) return;
+                rows.Clear(); paths.Clear();
+                AddFiles(dirs); RefreshAll();
+            });
         };
         bRemove.Click += (s, e) => {
             foreach (DataGridViewRow gr in grid.SelectedRows) { var r = (FileRow)gr.Tag; rows.Remove(r); paths.Remove(r.Path); }
@@ -1540,7 +1553,7 @@ public partial class MainForm : Form
         {
             if (string.IsNullOrEmpty(p)) continue;
             IEnumerable<string> files;
-            if (Directory.Exists(p)) { var arr = Directory.GetFiles(p); Array.Sort(arr, StringComparer.CurrentCulture); files = arr; }
+            if (Directory.Exists(p)) files = Core.FolderFiles(p);
             else if (File.Exists(p)) files = new[] { p };
             else continue;
             foreach (var f in files) if (paths.Add(f)) rows.Add(Core.MakeRow(f));
