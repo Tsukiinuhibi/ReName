@@ -205,6 +205,13 @@ public partial class MainForm
             if (e.KeyCode == Keys.Delete && !mgrid.IsCurrentCellInEditMode) { bRemove.PerformClick(); e.Handled = true; }
         };
         mprevTimer.Tick += (s, e) => { mprevTimer.Stop(); Safe(ShowCurrentPreview); };
+        mfocusTimer.Tick += (s, e) => { if (++mfocusTries >= 3) mfocusTimer.Stop(); Safe(RefocusList); };
+        mgrid.Enter += (s, e) => mlistFocus = true;
+        mgrid.Leave += (s, e) => {
+            // 焦點跑到預覽區（多半是預覽程式搶的）不算離開；跑到其他按鈕、輸入框才算
+            BeginInvoke(new Action(() => { if (!mgrid.ContainsFocus && ActiveControl != null && !mprev.ContainsFocus && ActiveControl.FindForm() == this && ActiveControl != mprev) mlistFocus = false; }));
+        };
+        mprev.UserClicked += (s, e) => mlistFocus = false;   // 自己點了預覽區，就讓它保有焦點
 
         UpdateManualCount();
         return page;
@@ -234,6 +241,8 @@ public partial class MainForm
         {
             try { mgrid.CurrentCell = mgrid.Rows[0].Cells["New"]; } catch { }
         }
+        // 加入檔案後鍵盤直接可以用：上下鍵換檔案、直接打字改名
+        if (mgrid.Rows.Count > 0 && currentPage == PgManual) { mlistFocus = true; BeginInvoke(new Action(() => { mgrid.Focus(); })); }
     }
 
     List<FileRow> SelectedManualRows()
@@ -417,10 +426,35 @@ public partial class MainForm
             mprev.Message("「" + (ext.Length == 0 ? "沒有副檔名" : ext) + "」的檔案沒有勾選預覽。\r\n在上方「預覽類型」勾選就會顯示。");
         else
         {
+            bool listHadFocus = mgrid.ContainsFocus || mlistFocus;
             Cursor = Cursors.WaitCursor;
             try { mprev.ShowFile(r.Path); } finally { Cursor = Cursors.Default; }
+            if (listHadFocus) KeepListFocus();
         }
         if (viewer != null && !viewer.IsDisposed) viewer.ShowPath(r.Path);
+    }
+
+    // Windows 的預覽程式（PDF、Office…）載入時常會把鍵盤焦點搶走，導致上下鍵沒反應：搶走的話拿回來給清單
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetFocus();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    bool mlistFocus;   // 使用者正在清單裡操作（還沒點到別的地方）
+    readonly Timer mfocusTimer = new Timer { Interval = 250 };
+    int mfocusTries;
+    void KeepListFocus()
+    {
+        RefocusList();
+        mfocusTries = 0; mfocusTimer.Stop(); mfocusTimer.Start();   // 有些預覽程式晚一點才搶焦點，再補兩次
+    }
+    void RefocusList()
+    {
+        if (!mlistFocus || currentPage != PgManual || mgrid.ContainsFocus) return;
+        bool winOnTop = !PreviewKinds.IsWindows || GetForegroundWindow() == Handle;
+        if (!winOnTop) return;   // 使用者切到別的程式了，就不要搶回來
+        var fc = PreviewKinds.IsWindows ? Control.FromChildHandle(GetFocus()) : ActiveControl;
+        if (fc != null && !mprev.ContainsFocus && fc != mprev) return;   // 焦點在本程式其他地方（使用者自己點的），不動
+        var cell = mgrid.CurrentCell;
+        mgrid.Focus();
+        if (cell != null && mgrid.Columns[cell.ColumnIndex].Name == "New" && !mgrid.IsCurrentCellInEditMode) mgrid.BeginEdit(true);
     }
 
     static string SizeText(long b)

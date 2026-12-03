@@ -90,12 +90,15 @@ public class PreviewPane : Panel
     MemoryStream keep;
     ShellPreview shell;
     public string CurrentPath { get; private set; }
+    public event EventHandler UserClicked;   // 使用者自己點了預覽區
     public bool ShowingImage { get { return pic.Visible && pic.Image != null; } }
 
     public PreviewPane()
     {
         Controls.Add(pic); Controls.Add(txt); Controls.Add(host); Controls.Add(msg);
         host.Resize += (s, e) => { if (shell != null) shell.Resize(host.ClientRectangle); };
+        MouseEventHandler clicked = (s, e) => { if (UserClicked != null) UserClicked(this, EventArgs.Empty); };
+        pic.MouseDown += clicked; txt.MouseDown += clicked; msg.MouseDown += clicked; host.MouseDown += clicked;
         Message("在左邊選一個檔案，這裡就會顯示預覽。");
     }
 

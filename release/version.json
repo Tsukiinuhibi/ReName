@@ -1,6 +1,6 @@
 {
-  "version": "3.8.0",
+  "version": "3.8.1",
   "url": "https://forgejo.taiyopen.com/tsukiinuhibi/ReName/raw/branch/main/release/BatchRename.exe",
-  "sha256": "de48a6c3ed0ad7565408334c60a5c5c1138cf75e820aa71b965232f471376968",
-  "notes": "新增匯入資料夾；手動改名頁可勾選略過；不列出 desktop.ini 等隱藏檔"
+  "sha256": "8164052dc93fc7be13bdcc6166234a4117abc4cba938dc0eae8bdec8ba584918",
+  "notes": "手動改名頁可用上下鍵換檔案查看"
 }
