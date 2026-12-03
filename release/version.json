@@ -1,6 +1,6 @@
 {
-  "version": "3.7.0",
+  "version": "3.7.1",
   "url": "https://forgejo.taiyopen.com/tsukiinuhibi/ReName/raw/branch/main/release/BatchRename.exe",
-  "sha256": "af105a3bb469bee6a5d5f87f45d8c0a4bbb2b3d8df3ed1fad39b82a5db21c047",
-  "notes": "新增手動改名頁（含檔案預覽、彈出視窗）；恢復改成勾選要改回去的檔案"
+  "sha256": "de8064f96caf9b173b9c9a48652e4738560b090456d4aade7d3d6ebe20b9acc8",
+  "notes": "加入資料夾改用新式資料夾選擇視窗"
 }

@@ -112,8 +112,8 @@ public partial class MainForm
                 if (d.ShowDialog(this) == DialogResult.OK) Safe(() => AddManualFiles(d.FileNames));
         };
         bDir.Click += (s, e) => {
-            using (var d = new FolderBrowserDialog { Description = "選擇資料夾（會加入資料夾內的所有檔案，不含子資料夾）" })
-                if (d.ShowDialog(this) == DialogResult.OK) Safe(() => AddManualFiles(new[] { d.SelectedPath }));
+            var dirs = FolderPicker.Pick(this, "選擇資料夾（可以按 Ctrl 多選；會加入資料夾裡的所有檔案，不含子資料夾）");
+            if (dirs != null) Safe(() => AddManualFiles(dirs));
         };
         bRemove.Click += (s, e) => Safe(() => {
             mgrid.EndEdit();
